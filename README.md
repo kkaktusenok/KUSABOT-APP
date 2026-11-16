@@ -1,9 +1,9 @@
 # ⛩️ KUSABOT-APP (草ボット)
 
-> **High-velocity local AI orchestrator for Linux.**  
-> Run powerful open-source LLMs on your own hardware — no cloud, no API keys, no data leaving your machine.
+> **Self-hosted LLM chat platform for Linux.**
+> Run open-source LLMs on your own hardware: no cloud, no API keys, no data leaving your machine.
 
-![Stack](https://img.shields.io/badge/Next.js-15-black?style=flat-square&logo=next.js)
+![Stack](https://img.shields.io/badge/Next.js-16-black?style=flat-square&logo=next.js)
 ![Stack](https://img.shields.io/badge/FastAPI-Python-009688?style=flat-square&logo=fastapi)
 ![Stack](https://img.shields.io/badge/Ollama-inference-orange?style=flat-square)
 ![Stack](https://img.shields.io/badge/Docker-compose-2496ED?style=flat-square&logo=docker)
@@ -13,93 +13,86 @@
 
 ## 🧠 What is KUSABOT?
 
-Most local AI tools are either too slow, too complex to set up, or just wrappers around cloud APIs.
+A local AI chat app that runs entirely in Docker: an **Ollama** inference engine, a **FastAPI** backend and a **Next.js** UI.
 
-KUSABOT is different. It's a **self-hosted AI chat platform** powered by **Ollama** — swap models on the fly without restarting anything. The entire stack runs in Docker and is accessible through a clean **Next.js 15** interface.
-
-**You get:**
-- 🔒 100% local — your data never leaves your machine
-- ⚡ vLLM-powered inference — significantly faster than Ollama for high-throughput use cases
-- 🐳 One command deploy — `docker-compose up` and you're running
-- 🖥️ Modern chat UI with streaming responses
+**Features**
+- 🔒 100% local: prompts and chat history stay on your machine
+- 🐳 One command deploy: `docker compose up` starts inference, backend and UI
+- 💬 Chat UI with Markdown rendering, syntax-highlighted code blocks and copy buttons
+- 🗂️ Chat history saved locally as JSON and listed in the sidebar
+- 📊 Live CPU / RAM monitoring for the whole system and for the backend process
+- 🎮 GPU inference on NVIDIA cards; can also run on CPU (see Quick Start)
 
 ---
 
 ## 🛠️ Tech Stack
 
-| Layer | Technology | Why |
-|---|---|---|
-| Frontend | Next.js 15 (App Router), Tailwind CSS | Streaming-first architecture, fast UI |
-| Backend | Python, FastAPI | Async, lightweight, pairs perfectly with vLLM |
-| Inference | Ollama | Easy model management, hot-swap models without restarting the stack |
-| Deployment | Docker, Docker Compose | Single-command setup, zero dependency hell |
-| OS | Linux (Ubuntu/Debian) | Native GPU passthrough support |
+| Layer | Technology |
+|---|---|
+| Frontend | Next.js 16 (App Router), React, TypeScript, Tailwind CSS, react-markdown, highlight.js |
+| Backend | Python, FastAPI, httpx, psutil |
+| Inference | Ollama (default model: `llama3.2:1b`) |
+| Deployment | Docker, Docker Compose |
 
 ---
 
-## 🔄 Why Ollama?
+## 🔄 From vLLM to Ollama
 
-Ollama was chosen over alternatives like vLLM specifically for **live model management**:
+The first version ran inference on **vLLM** (Llama-3.2-1B on an RTX 4070 Super, with GPU memory utilization and KV-cache limits tuned to leave headroom for other workloads).
 
-- **Hot-swap models** without restarting the entire stack
-- Pull any model from the registry with one command: `ollama pull llama3`
-- No GPU required — runs on CPU too
-- Lightweight enough to run alongside other services
+I moved to **Ollama** because it fits a desktop app better:
+- Models can be pulled and swapped without restarting the stack
+- It runs on CPU too, so the app works without an NVIDIA GPU
+- Lighter to run next to other services
 
-This makes KUSABOT practical for real use — you can switch between models on the fly depending on the task.
+vLLM is still the better choice for high-throughput serving; it may come back as an optional backend.
 
 ---
 
 ## 🚀 Quick Start
 
 ### Prerequisites
-- Docker & Docker Compose installed
-- GPU optional — runs on CPU too
+- Docker and Docker Compose
+- NVIDIA GPU with the NVIDIA Container Toolkit (default setup)
+- No GPU? Remove the `deploy:` block from the `ollama-engine` service in `docker-compose.yml` and Ollama will run on CPU
 
-### 1. Clone the repo
+### 1. Clone
 ```bash
 git clone https://github.com/kkaktusenok/KUSABOT-APP.git
 cd KUSABOT-APP
 ```
 
-### 2. Configure your model
-Edit `docker-compose.yml` and set the model you want to run:
-```yaml
-environment:
-  - OLLAMA_MODEL=llama3
-```
-
-### 3. Launch
+### 2. Launch
 ```bash
-docker-compose up
+docker compose up
 ```
+On first start the Ollama container pulls `llama3.2:1b`.
 
-### 4. Open the UI
-Navigate to `http://localhost:3000` — that's it.
+### 3. Open the UI
+Go to `http://localhost:3000`.
 
 ---
 
 ## 🏗️ Architecture
 
 ```
-┌─────────────────────────────────────────┐
-│              Browser                    │
-│         Next.js 15 Frontend             │
-│    (Streaming chat UI, App Router)      │
-└──────────────┬──────────────────────────┘
-               │ HTTP / SSE streaming
-┌──────────────▼──────────────────────────┐
-│           FastAPI Backend               │
-│     (Request handling, streaming)       │
-└──────────────┬──────────────────────────┘
-               │ REST API
-┌──────────────▼──────────────────────────┐
-│           Ollama Engine                 │
-│  (Model management, inference)          │
-│   Hot-swap models without restart       │
-└─────────────────────────────────────────┘
-         All running in Docker
+┌──────────────────────────────────────┐
+│ Browser: Next.js UI (port 3000)      │
+└──────────────┬───────────────────────┘
+               │ HTTP (JSON)
+┌──────────────▼───────────────────────┐
+│ FastAPI backend (port 8001)          │
+│ /generate  /models  /system_stats    │
+│ /get_chats /save_chat /delete_chat   │
+└──────────────┬───────────────────────┘
+               │ Ollama REST API
+┌──────────────▼───────────────────────┐
+│ Ollama engine (port 11434)           │
+└──────────────────────────────────────┘
+         all services in Docker
 ```
+
+Responses are returned as a single JSON reply (no token streaming yet).
 
 ---
 
@@ -107,13 +100,14 @@ Navigate to `http://localhost:3000` — that's it.
 
 ```
 KUSABOT-APP/
-├── frontend/          # Next.js 15 app
-│   ├── app/           # App Router pages
-│   └── components/    # Chat UI components
-├── backend/           # FastAPI server
-│   ├── main.py        # Entry point, routes
-│   └── inference.py   # vLLM integration
-├── docker-compose.yml # Full stack definition
+├── frontend/              # Next.js app
+│   └── src/
+│       ├── app/           # App Router pages (chat UI)
+│       └── components/    # Sidebar
+├── backend/
+│   ├── main.py            # FastAPI routes, Ollama client, chat storage
+│   └── requirements.txt
+├── docker-compose.yml     # Ollama + backend + frontend
 └── README.md
 ```
 
@@ -121,34 +115,36 @@ KUSABOT-APP/
 
 ## 🔧 Configuration
 
-Key environment variables in `docker-compose.yml`:
+Set in `docker-compose.yml`:
 
-| Variable | Default | Description |
-|---|---|---|
-| `OLLAMA_MODEL` | `llama3` | Model to load on startup |
-| `OLLAMA_HOST` | `http://ollama:11434` | Ollama service URL |
-| `MAX_CONTEXT` | `4096` | Maximum context length |
-| `FRONTEND_PORT` | `3000` | UI port |
+| Variable | Service | Default | Description |
+|---|---|---|---|
+| `DEFAULT_MODEL` | backend | `llama3.2:1b` | Ollama model used for chat |
+| `NEXT_PUBLIC_API_URL` | frontend | `http://localhost:8001` | Backend URL |
+
+To use another model, change `DEFAULT_MODEL` and the `ollama pull` command in the `ollama-engine` entrypoint.
+
+---
+
+## 🗺️ Roadmap
+
+- Token streaming (SSE) from backend to UI
+- Model picker that lists all locally pulled Ollama models
+- Optional vLLM backend for high-throughput use
 
 ---
 
 ## 🧹 Cleanup
 
 ```bash
-docker-compose down
-```
-
-To remove downloaded model weights as well:
-```bash
-docker-compose down -v
+docker compose down        # stop
+docker compose down -v     # stop and delete downloaded model weights
 ```
 
 ---
 
 ## 📄 License
 
-MIT — do whatever you want with it.
-
----
+MIT
 
 *Built by [kkaktusenok](https://github.com/kkaktusenok)*
