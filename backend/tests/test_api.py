@@ -1,9 +1,10 @@
 import json
 
 import httpx
-import main
 import pytest
 from fastapi.testclient import TestClient
+
+import main
 
 
 @pytest.fixture
