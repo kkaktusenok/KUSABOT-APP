@@ -9,6 +9,8 @@
 ![Stack](https://img.shields.io/badge/Docker-compose-2496ED?style=flat-square&logo=docker)
 ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 
+![KUSABOT chat with llama3.2:1b](docs/screenshot.png)
+
 ---
 
 ## 🧠 What is KUSABOT?
