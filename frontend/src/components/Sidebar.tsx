@@ -1,8 +1,9 @@
 'use client';
+import type { Chat } from '@/lib/api';
 import { Plus, MessageSquare, Trash2 } from 'lucide-react';
 
 interface SidebarProps {
-  chats: any[];
+  chats: Chat[];
   activeChatId: string | null;
   onNewChat: () => void;
   onSelectChat: (id: string) => void;

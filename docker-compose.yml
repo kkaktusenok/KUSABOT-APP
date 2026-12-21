@@ -1,3 +1,4 @@
+# Ports are bound to 127.0.0.1 because the API has no authentication.
 services:
   ollama-engine:
     image: ollama/ollama:latest
@@ -5,9 +6,18 @@ services:
     volumes:
       - ollama_data:/root/.ollama
     ports:
-      - "11434:11434"
-    
-    entrypoint: [ "/bin/sh", "-c", "ollama serve & sleep 10 && ollama pull llama3.2:1b && wait" ]
+      - "127.0.0.1:11434:11434"
+    environment:
+      - DEFAULT_MODEL=${DEFAULT_MODEL:-llama3.2:1b}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ollama serve &
+        until ollama list >/dev/null 2>&1; do sleep 1; done
+        ollama pull "$$DEFAULT_MODEL"
+        wait
+    # No NVIDIA GPU? Remove this block and Ollama will run on CPU.
     deploy:
       resources:
         reservations:
@@ -22,20 +32,20 @@ services:
     depends_on:
       - ollama-engine
     volumes:
-      - ./backend:/app
       - ./backend/data:/app/data
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     environment:
       - OLLAMA_BASE_URL=http://ollama-engine:11434
-      - DEFAULT_MODEL=llama3.2:1b
+      - DEFAULT_MODEL=${DEFAULT_MODEL:-llama3.2:1b}
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8001}
     ports:
-      - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8001
+      - "127.0.0.1:3000:3000"
     depends_on:
       - backend
 

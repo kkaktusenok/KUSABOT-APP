@@ -1,15 +1,11 @@
-# Lightweight Python image for the API
-FROM python:3.10-slim
+FROM python:3.13-slim
 
 WORKDIR /app
-
-# Install docker-cli to allow the backend to manage containers
-RUN apt-get update && apt-get install -y docker.io && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY main.py .
 
 EXPOSE 8001
 
