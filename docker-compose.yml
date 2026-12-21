@@ -5,8 +5,8 @@ services:
     container_name: kusabot-ollama
     volumes:
       - ollama_data:/root/.ollama
-    ports:
-      - "127.0.0.1:11434:11434"
+    # No published port: the backend reaches Ollama over the Docker network,
+    # so an Ollama already running on the host does not conflict.
     environment:
       - DEFAULT_MODEL=${DEFAULT_MODEL:-llama3.2:1b}
     entrypoint:

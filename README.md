@@ -89,14 +89,14 @@ Go to `http://localhost:3000`.
 └──────────────┬───────────────────────┘
                │ Ollama REST API
 ┌──────────────▼───────────────────────┐
-│ Ollama engine (port 11434)           │
+│ Ollama engine (Docker network only)  │
 └──────────────────────────────────────┘
          all services in Docker
 ```
 
 `/generate` takes the conversation and streams the reply as NDJSON: `{"token": "..."}` lines, then `{"done": true}` or `{"error": "..."}`. The last 20 messages are sent to the model.
 
-The API has no authentication, so Docker Compose binds every port to `127.0.0.1`.
+The API has no authentication, so Docker Compose publishes the UI and the backend on `127.0.0.1` only. Ollama is not published at all, so it does not conflict with one running on the host.
 
 ---
 
