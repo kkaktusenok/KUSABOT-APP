@@ -1,28 +1,24 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import CodeBlock from '@/components/CodeBlock';
 import Sidebar from '@/components/Sidebar';
+import { API_URL, streamReply, type Chat, type Message, type Stats } from '@/lib/api';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
-import { 
-  Terminal, Send, Cpu, User, Activity, X, 
-  Monitor, Copy, Check, Hash, ChevronDown 
+import {
+  Terminal, Send, Cpu, User, Activity, X,
+  Monitor, Copy, ChevronDown
 } from 'lucide-react';
 import { LineChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import 'highlight.js/styles/github-dark.css';
 
-// Интерфейсы для типизации данных
-interface Message { 
-  role: 'user' | 'bot'; 
-  text: string; 
-}
-
-interface Chat { 
-  id: string; 
-  title: string; 
-  messages: Message[]; 
-}
+const createChat = (text: string): Chat => ({
+  id: Date.now().toString(),
+  title: text.substring(0, 20),
+  messages: [],
+});
 
 export default function Home() {
   const [chats, setChats] = useState<Chat[]>([]);
@@ -31,18 +27,19 @@ export default function Home() {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [showStats, setShowStats] = useState(false);
-  const [history, setHistory] = useState<any[]>([]);
+  const [history, setHistory] = useState<Stats[]>([]);
   const [selectedModel, setSelectedModel] = useState('');
 
   // Инициализация данных
   useEffect(() => {
-    fetch('http://127.0.0.1:8001/get_chats')
+    fetch(`${API_URL}/get_chats`)
       .then(r => r.json())
       .then(data => {
         if (Array.isArray(data)) setChats(data);
-      });
+      })
+      .catch(() => setChats([]));
 
-    fetch('http://127.0.0.1:8001/models')
+    fetch(`${API_URL}/models`)
       .then(r => r.json())
       .then(data => {
         const list = Array.isArray(data) ? data : [];
@@ -56,7 +53,7 @@ export default function Home() {
   useEffect(() => {
     if (!showStats) return;
     const interval = setInterval(() => {
-      fetch('http://127.0.0.1:8001/system_stats')
+      fetch(`${API_URL}/system_stats`)
         .then(r => r.json())
         .then(d => {
           if (d && d.global) {
@@ -68,99 +65,57 @@ export default function Home() {
             };
             setHistory(prev => [...prev, update].slice(-30));
           }
-        });
+        })
+        .catch(() => {}); // the next tick retries
     }, 2000);
     return () => clearInterval(interval);
   }, [showStats]);
 
-  const activeChat = Array.isArray(chats) ? chats.find(c => c.id === activeChatId) : null;
+  const activeChat = chats.find(c => c.id === activeChatId);
   const latest = history[history.length - 1] || { cpu: 0, ram_pct: 0, ram_gb: '0/0', app_cpu: 0, app_ram: '0' };
 
-  // Функция отправки сообщения
+  // Отправка сообщения: ответ приходит потоком и дописывается по мере генерации
   const sendMessage = async () => {
-    if (!input.trim() || isLoading) return;
-    
-    const tId = activeChatId || Date.now().toString();
-    
-    if (!activeChatId) {
-      setChats(prev => [{ id: tId, title: input.substring(0, 20), messages: [] }, ...prev]);
-      setActiveChatId(tId);
-    }
+    const text = input.trim();
+    if (!text || isLoading) return;
 
-    const userMsg: Message = { role: 'user', text: input };
-    setChats(prev => prev.map(c => c.id === tId ? { ...c, messages: [...c.messages, userMsg] } : c));
+    const chat: Chat = activeChat ?? createChat(text);
+    const conversation: Message[] = [...chat.messages, { role: 'user', text }];
 
-    const promptToSend = input;
-    setInput(''); 
+    const show = (messages: Message[]) => {
+      const updated = { ...chat, messages };
+      setChats(prev => prev.some(c => c.id === chat.id)
+        ? prev.map(c => c.id === chat.id ? updated : c)
+        : [updated, ...prev]);
+      return updated;
+    };
+
+    show(conversation);
+    setActiveChatId(chat.id);
+    setInput('');
     setIsLoading(true);
 
+    let reply = '';
+    let result: Message[];
     try {
-      const res = await fetch('http://127.0.0.1:8001/generate', {
-        method: 'POST', 
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: promptToSend, model: selectedModel })
+      await streamReply(conversation, selectedModel, token => {
+        reply += token;
+        show([...conversation, { role: 'bot', text: reply }]);
       });
-      
-      const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.detail || "SYSTEM_FAILURE");
-      }
-
-      const botMsg: Message = { 
-        role: 'bot', 
-        text: String(data.response) 
-      };
-
-      setChats(prev => prev.map(c => {
-        if (c.id === tId) {
-          const updated: Chat = { ...c, messages: [...c.messages, botMsg] };
-          // Сохраняем в БД через бэкенд
-          fetch('http://127.0.0.1:8001/save_chat', { 
-            method: 'POST', 
-            headers: {'Content-Type': 'application/json'}, 
-            body: JSON.stringify(updated)
-          });
-          return updated;
-        }
-        return c;
-      }));
-    } catch (error: any) {
-      const errMsg: Message = { 
-        role: 'bot', 
-        text: `❌ CRITICAL_ERROR: ${error.message || 'UNABLE_TO_CONTACT_CORE'}` 
-      };
-      setChats(prev => prev.map(c => c.id === tId ? { ...c, messages: [...c.messages, errMsg] } : c));
-    } finally { 
-      setIsLoading(false); 
+      result = [...conversation, { role: 'bot', text: reply }];
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'UNABLE_TO_CONTACT_CORE';
+      const partial: Message[] = reply ? [{ role: 'bot', text: reply }] : [];
+      result = [...conversation, ...partial, { role: 'bot', text: `❌ CRITICAL_ERROR: ${reason}`, error: true }];
     }
-  };
 
-  // Стилизация блоков кода
-  const CodeBlock = ({ children }: any) => {
-    const [copied, setCopied] = useState(false);
-    const codeString = String(children).replace(/\n$/, '');
-    
-    return (
-      <div className="my-4 rounded-lg overflow-hidden border border-zinc-800 bg-black/40 font-bold">
-        <div className="flex items-center justify-between bg-zinc-900/80 px-4 py-2 text-[10px] border-b border-zinc-800 text-zinc-400 font-mono uppercase tracking-widest">
-          <span className="flex items-center gap-2"><Hash size={12} /> CODE_SNIPPET</span>
-          <button 
-            onClick={() => {
-              navigator.clipboard.writeText(codeString); 
-              setCopied(true); 
-              setTimeout(() => setCopied(false), 2000);
-            }} 
-            className="hover:text-green-500 flex items-center gap-1 transition-colors uppercase"
-          >
-            {copied ? <Check size={12} /> : <Copy size={12} />} {copied ? 'DONE' : 'COPY'}
-          </button>
-        </div>
-        <pre className="p-4 overflow-x-auto text-sm text-zinc-300 font-mono font-bold">
-          <code>{children}</code>
-        </pre>
-      </div>
-    );
+    const updated = show(result);
+    setIsLoading(false);
+    fetch(`${API_URL}/save_chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(updated)
+    }).catch(err => console.error('Failed to save chat', err));
   };
 
   return (
@@ -171,7 +126,7 @@ export default function Home() {
         onNewChat={() => setActiveChatId(null)} 
         onSelectChat={setActiveChatId} 
         onDeleteChat={async (id) => { 
-          await fetch(`http://127.0.0.1:8001/delete_chat/${id}`, { method: 'DELETE' });
+          await fetch(`${API_URL}/delete_chat/${id}`, { method: 'DELETE' });
           setChats(prev => prev.filter(c => c.id !== id));
           if (activeChatId === id) setActiveChatId(null);
         }} 
@@ -257,7 +212,7 @@ export default function Home() {
                       remarkPlugins={[remarkGfm]} 
                       rehypePlugins={[rehypeHighlight]}
                       components={{ 
-                        code: CodeBlock,
+                        pre: ({children}) => <CodeBlock>{children}</CodeBlock>,
                         p: ({children}) => <div className="mb-4 last:mb-0">{children}</div> 
                       }}
                     >

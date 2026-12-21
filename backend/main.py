@@ -1,54 +1,92 @@
-import os
 import json
-import psutil
-import httpx
+import logging
+import os
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Annotated, Literal
+
+import httpx
+import psutil
 from fastapi import FastAPI, HTTPException
+from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger("kusabot")
 
 # ===============================
-# Paths & storage
+# Settings
 # ===============================
 
-BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "llama3.2:1b")
+CORS_ORIGINS = os.getenv(
+    "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+).split(",")
+# Only the most recent messages are sent to the model, so long chats
+# do not overflow its context window.
+MAX_HISTORY = int(os.getenv("MAX_HISTORY", "20"))
+
+DATA_DIR = Path(os.getenv("DATA_DIR", Path(__file__).resolve().parent / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-MODELS_CONFIG = DATA_DIR / "models.json"
-
-# Реальное имя модели Ollama (ВАЖНО: lowercase)
-DEFAULT_MODEL = os.getenv("DEFAULT_MODEL", "llama3.2:1b")
-
-# Создаём models.json, если его нет
-if not MODELS_CONFIG.exists():
-    with open(MODELS_CONFIG, "w", encoding="utf-8") as f:
-        json.dump([DEFAULT_MODEL], f)
+# Chat ids become file names, so anything that could form a path is rejected.
+CHAT_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 
 # ===============================
 # App
 # ===============================
 
-app = FastAPI()
+app = FastAPI(title="KUSABOT API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def ollama_client() -> httpx.AsyncClient:
+    # A local model may need minutes to load, but the connection itself is fast.
+    timeout = httpx.Timeout(300, connect=5)
+    return httpx.AsyncClient(base_url=OLLAMA_BASE_URL, timeout=timeout)
+
 
 # ===============================
 # Schemas
 # ===============================
 
+
+class LLMMessage(BaseModel):
+    role: Literal["system", "user", "assistant"]
+    content: str = Field(min_length=1)
+
+
 class ChatRequest(BaseModel):
-    prompt: str
-    model: str
+    messages: list[LLMMessage] = Field(min_length=1)
+    model: str | None = None
+
+
+class StoredMessage(BaseModel):
+    role: Literal["user", "bot"]
+    text: str
+    error: bool = False
+
+
+class Chat(BaseModel):
+    id: str = Field(pattern=CHAT_ID_PATTERN)
+    title: str = ""
+    messages: list[StoredMessage] = []
+
+
+ChatId = Annotated[str, PathParam(pattern=CHAT_ID_PATTERN)]
 
 # ===============================
 # System stats
 # ===============================
+
 
 @app.get("/system_stats")
 async def system_stats():
@@ -67,82 +105,107 @@ async def system_stats():
         },
     }
 
+
 # ===============================
 # Models
 # ===============================
 
+
 @app.get("/models")
-async def get_models():
-    return [DEFAULT_MODEL]
+async def get_models() -> list[str]:
+    """Models pulled into Ollama, with the default one first."""
+    try:
+        async with ollama_client() as client:
+            r = await client.get("/api/tags")
+        r.raise_for_status()
+        names = [m["name"] for m in r.json().get("models", [])]
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=503, detail=f"Ollama unavailable: {e}")
+    return sorted(names, key=lambda n: (n != DEFAULT_MODEL, n))
+
 
 # ===============================
 # Generate (Ollama)
 # ===============================
 
+
+def event(**data) -> str:
+    return json.dumps(data, ensure_ascii=False) + "\n"
+
+
 @app.post("/generate")
 async def generate(request: ChatRequest):
-    try:
-        async with httpx.AsyncClient() as client:
-            r = await client.post(
-                "http://ollama-engine:11434/api/chat",
-                json={
-                    "model": request.model or DEFAULT_MODEL,
-                    "messages": [
-                        {"role": "user", "content": request.prompt}
-                    ],
-                    "stream": False,
-                },
-                timeout=120,
-            )
+    """Stream the reply as NDJSON: {"token"} lines, then {"done"} or {"error"}."""
+    payload = {
+        "model": request.model or DEFAULT_MODEL,
+        "messages": [m.model_dump() for m in request.messages[-MAX_HISTORY:]],
+        "stream": True,
+    }
 
-        if r.status_code != 200:
-            raise HTTPException(
-                status_code=500,
-                detail=f"Ollama error: {r.text}",
-            )
+    async def stream() -> AsyncIterator[str]:
+        try:
+            async with (
+                ollama_client() as client,
+                client.stream("POST", "/api/chat", json=payload) as r,
+            ):
+                if r.status_code != 200:
+                    body = (await r.aread()).decode(errors="replace")
+                    yield event(error=f"Ollama error {r.status_code}: {body}")
+                    return
+                async for line in r.aiter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if "error" in data:
+                        yield event(error=data["error"])
+                        return
+                    token = data.get("message", {}).get("content", "")
+                    if token:
+                        yield event(token=token)
+                    if data.get("done"):
+                        yield event(done=True)
+                        return
+                yield event(error="Ollama closed the connection early")
+        except httpx.HTTPError as e:
+            yield event(error=f"Ollama unavailable: {e}")
+        except json.JSONDecodeError:
+            yield event(error="Invalid response from Ollama")
 
-        data = r.json()
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
-        if "message" not in data or "content" not in data["message"]:
-            raise HTTPException(
-                status_code=500,
-                detail="Invalid response from Ollama",
-            )
-
-        return {
-            "response": data["message"]["content"]
-        }
-
-    except httpx.RequestError as e:
-        raise HTTPException(status_code=503, detail=f"Ollama unavailable: {e}")
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 # ===============================
 # Chats
 # ===============================
 
+
+def chat_path(chat_id: str) -> Path:
+    return DATA_DIR / f"{chat_id}.json"
+
+
 @app.get("/get_chats")
-async def get_chats():
+async def get_chats() -> list[Chat]:
     chats = []
     for f in DATA_DIR.glob("*.json"):
-        if f.name == "models.json":
+        if f.name == "models.json":  # left over from older versions
             continue
-        with open(f, "r", encoding="utf-8") as file:
-            chats.append(json.load(file))
-    return sorted(chats, key=lambda x: x.get("id", 0), reverse=True)
+        try:
+            chats.append(Chat.model_validate_json(f.read_text(encoding="utf-8")))
+        except (ValueError, OSError) as e:
+            logger.warning("Skipping unreadable chat %s: %s", f.name, e)
+    return sorted(chats, key=lambda c: c.id, reverse=True)
+
 
 @app.post("/save_chat")
-async def save_chat(chat: dict):
-    with open(DATA_DIR / f"{chat['id']}.json", "w", encoding="utf-8") as f:
-        json.dump(chat, f, ensure_ascii=False, indent=2)
+async def save_chat(chat: Chat):
+    chat_path(chat.id).write_text(chat.model_dump_json(indent=2), encoding="utf-8")
     return {"ok": True}
 
+
 @app.delete("/delete_chat/{chat_id}")
-async def delete_chat(chat_id: str):
-    p = DATA_DIR / f"{chat_id.replace('.json', '')}.json"
-    if p.exists():
-        p.unlink()
-        return {"ok": True}
-    raise HTTPException(status_code=404, detail="Chat not found")
+async def delete_chat(chat_id: ChatId):
+    path = chat_path(chat_id)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Chat not found")
+    path.unlink()
+    return {"ok": True}

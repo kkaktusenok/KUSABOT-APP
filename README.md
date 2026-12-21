@@ -18,6 +18,8 @@ A local AI chat app that runs entirely in Docker: an **Ollama** inference engine
 **Features**
 - 🔒 100% local: prompts and chat history stay on your machine
 - 🐳 One command deploy: `docker compose up` starts inference, backend and UI
+- 🧵 Multi-turn chat: the model sees the conversation, and replies stream token by token
+- 🔀 Model picker with every model pulled into Ollama
 - 💬 Chat UI with Markdown rendering, syntax-highlighted code blocks and copy buttons
 - 🗂️ Chat history saved locally as JSON and listed in the sidebar
 - 📊 Live CPU / RAM monitoring for the whole system and for the backend process
@@ -79,7 +81,7 @@ Go to `http://localhost:3000`.
 ┌──────────────────────────────────────┐
 │ Browser: Next.js UI (port 3000)      │
 └──────────────┬───────────────────────┘
-               │ HTTP (JSON)
+               │ HTTP (JSON, NDJSON stream)
 ┌──────────────▼───────────────────────┐
 │ FastAPI backend (port 8001)          │
 │ /generate  /models  /system_stats    │
@@ -92,7 +94,9 @@ Go to `http://localhost:3000`.
          all services in Docker
 ```
 
-Responses are returned as a single JSON reply (no token streaming yet).
+`/generate` takes the conversation and streams the reply as NDJSON: `{"token": "..."}` lines, then `{"done": true}` or `{"error": "..."}`. The last 20 messages are sent to the model.
+
+The API has no authentication, so Docker Compose binds every port to `127.0.0.1`.
 
 ---
 
@@ -103,9 +107,11 @@ KUSABOT-APP/
 ├── frontend/              # Next.js app
 │   └── src/
 │       ├── app/           # App Router pages (chat UI)
-│       └── components/    # Sidebar
+│       ├── components/    # Sidebar, code block
+│       └── lib/api.ts     # API client and types
 ├── backend/
 │   ├── main.py            # FastAPI routes, Ollama client, chat storage
+│   ├── tests/             # API tests (Ollama is mocked)
 │   └── requirements.txt
 ├── docker-compose.yml     # Ollama + backend + frontend
 └── README.md
@@ -115,21 +121,37 @@ KUSABOT-APP/
 
 ## 🔧 Configuration
 
-Set in `docker-compose.yml`:
+Set in a `.env` file next to `docker-compose.yml`:
 
 | Variable | Service | Default | Description |
 |---|---|---|---|
-| `DEFAULT_MODEL` | backend | `llama3.2:1b` | Ollama model used for chat |
-| `NEXT_PUBLIC_API_URL` | frontend | `http://localhost:8001` | Backend URL |
+| `DEFAULT_MODEL` | ollama, backend | `llama3.2:1b` | Model pulled on start and selected by default |
+| `NEXT_PUBLIC_API_URL` | frontend | `http://localhost:8001` | Backend URL, applied at build time |
 
-To use another model, change `DEFAULT_MODEL` and the `ollama pull` command in the `ollama-engine` entrypoint.
+When the backend runs outside Docker it also reads `OLLAMA_BASE_URL`, `CORS_ORIGINS`, `MAX_HISTORY` and `DATA_DIR`.
+
+To add another model, pull it and pick it in the header:
+```bash
+docker exec kusabot-ollama ollama pull qwen2.5-coder:1.5b
+```
+
+---
+
+## 🧪 Development
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+pytest
+ruff check .
+```
 
 ---
 
 ## 🗺️ Roadmap
 
-- Token streaming (SSE) from backend to UI
-- Model picker that lists all locally pulled Ollama models
+- Chat with your documents (RAG)
+- Tool calling
 - Optional vLLM backend for high-throughput use
 
 ---
